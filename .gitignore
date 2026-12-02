@@ -1,0 +1,25 @@
+# Python cache and test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Optional: ignore generated output artifacts (re-generated on run)
+output/report_cards/*.txt
+output/*.csv
+output/*.png
+output/*.txt
+!output/.gitkeep
