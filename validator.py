@@ -1,317 +1,295 @@
-"""Validate and clean loaded student records using regular expressions.
-
-Rejects rows with invalid or duplicate roll numbers, blank names, invalid
-marks, invalid attendance, or invalid previous CGPA/credits. Keeps rows with
-invalid email or mobile while logging warnings. Saves all errors and warnings
-to ``output/validation_errors.csv``.
-"""
+"""Validate and clean raw student marks data using regular expressions."""
 
 from pathlib import Path
 import re
 import numpy as np
 import pandas as pd
 
+from data_loader import DEFAULT_SUBJECT_NAMES
 
-# Default subject dictionary (matches grading_rules.SUBJECTS).
-SUBJECTS = {
-    "Python_Programming": 4,
-    "Data_Structures": 4,
-    "Database_Systems": 3,
-    "Computer_Networks": 3,
-    "Software_Engineering": 3,
-}
 
-# Compiled regular expressions for fast and strict pattern matching.
+# Regex patterns for required field validation
 ROLL_NO_PATTERN = re.compile(r"^[A-Z]{2}\d{2}[A-Z]{2}\d{3}$")
 EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 MOBILE_PATTERN = re.compile(r"^\d{10}$")
-NUMBER_PATTERN = re.compile(r"^-?\d+(?:\.\d+)?$")
-MARK_PATTERN = re.compile(r"^(\d+(?:\.\d+)?)(\*?)$")
-ABSENT_PATTERN = re.compile(r"^ab$", re.IGNORECASE)
+NUMERIC_PATTERN = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
+MARK_PATTERN = re.compile(r"^([+-]?\d+(?:\.\d+)?)(\*?)$")
+
+DEFAULT_ERROR_LOG_PATH = Path(__file__).resolve().parent / "output" / "validation_errors.csv"
 
 
-def validate_roll_no(raw_value):
+def validate_roll_no(raw_value: str) -> tuple[bool, str, str]:
     """Validate roll number format (e.g. PG24CS017).
 
-    Returns:
-        tuple[bool, str, str]: (is_valid, cleaned_value, error_message)
+    Returns (is_valid, cleaned_roll_no, error_message).
     """
-    cleaned = str(raw_value).strip()
-    if not cleaned:
-        return False, cleaned, "Blank Roll_No"
-    if not ROLL_NO_PATTERN.fullmatch(cleaned):
+    roll_no = str(raw_value).strip()
+    if not roll_no:
+        return False, "", "Roll_No is blank"
+    if not ROLL_NO_PATTERN.match(roll_no):
         return (
             False,
-            cleaned,
-            f"Invalid Roll_No format '{cleaned}' (expected e.g. PG24CS017)",
+            roll_no,
+            f"Invalid Roll_No '{roll_no}' (expected format like PG24CS017)",
         )
-    return True, cleaned, ""
+    return True, roll_no, ""
 
 
-def validate_email(raw_value):
-    """Validate common email format. Returns (is_valid, cleaned_value, warning_msg)."""
-    cleaned = str(raw_value).strip()
-    if not cleaned:
-        return False, cleaned, "Blank Email (row kept with warning)"
-    if not EMAIL_PATTERN.fullmatch(cleaned):
-        return False, cleaned, f"Invalid Email '{cleaned}' (row kept with warning)"
-    return True, cleaned, ""
+def validate_email(raw_value: str) -> tuple[bool, str, str]:
+    """Validate common email format. Invalid emails produce warnings, not rejections."""
+    email = str(raw_value).strip()
+    if not email:
+        return False, "", "Email is blank"
+    if not EMAIL_PATTERN.match(email):
+        return False, email, f"Invalid email format '{email}'"
+    return True, email, ""
 
 
-def validate_mobile(raw_value):
-    """Validate 10-digit mobile number kept as text. Returns (is_valid, cleaned, warning_msg)."""
-    cleaned = str(raw_value).strip()
-    if not cleaned:
-        return False, cleaned, "Blank Mobile (row kept with warning)"
-    if not MOBILE_PATTERN.fullmatch(cleaned):
-        return (
-            False,
-            cleaned,
-            f"Invalid Mobile '{cleaned}' (expected 10 digits; row kept with warning)",
-        )
-    return True, cleaned, ""
+def validate_mobile(raw_value: str) -> tuple[bool, str, str]:
+    """Validate 10-digit mobile number as text. Invalid mobiles produce warnings."""
+    mobile = str(raw_value).strip()
+    if not mobile:
+        return False, "", "Mobile is blank"
+    if not MOBILE_PATTERN.match(mobile):
+        return False, mobile, f"Invalid mobile '{mobile}' (must be exactly 10 digits)"
+    return True, mobile, ""
 
 
-def parse_numeric_range(raw_value, field_name, min_val, max_val=None):
-    """Parse a numeric field and verify its allowed bounds.
+def validate_numeric_range(
+    raw_value: str,
+    field_name: str,
+    min_val: float,
+    max_val: float | None = None,
+) -> tuple[bool, float | None, str]:
+    """Parse a numeric field strictly and verify it lies within [min_val, max_val]."""
+    text = str(raw_value).strip()
+    if not text:
+        return False, None, f"{field_name} is blank"
+    if not NUMERIC_PATTERN.match(text):
+        return False, None, f"Non-numeric {field_name} '{text}'"
 
-    Returns:
-        tuple[bool, float | None, str]: (is_valid, parsed_float, error_message)
-    """
-    cleaned = str(raw_value).strip()
-    if not cleaned:
-        return False, None, f"Blank {field_name}"
-    if not NUMBER_PATTERN.fullmatch(cleaned):
-        return False, None, f"Non-numeric {field_name} '{cleaned}'"
+    value = float(text)
+    if value < min_val or (max_val is not None and value > max_val):
+        if max_val is not None:
+            return (
+                False,
+                None,
+                f"{field_name} {value:g} is outside {min_val:g}-{max_val:g}",
+            )
+        return False, None, f"{field_name} {value:g} cannot be less than {min_val:g}"
 
-    value = float(cleaned)
-    if value < min_val:
-        return False, None, f"{field_name} out of range ({value} < {min_val})"
-    if max_val is not None and value > max_val:
-        return False, None, f"{field_name} out of range ({value} > {max_val})"
     return True, value, ""
 
 
-def clean_mark(raw_value, subject_name="Mark"):
-    """Clean and validate a single subject mark cell.
+def clean_mark(raw_value: str, subject_name: str) -> dict:
+    """Clean and validate a single subject mark value.
 
-    Rules:
-    - Trim spaces and ignore case.
-    - 'AB' / 'ab' is valid and marked as absent (score stored as NaN, separate from 0).
-    - '78*' becomes 78.0 with ``has_asterisk=True``.
-    - Numeric marks must be in [0, 100].
-    - Rejects blanks, negatives, >100, and mixed text like '7a8'.
-
-    Returns:
-        dict: Keys ``is_valid``, ``score`` (float or np.nan), ``is_absent`` (bool),
-            ``has_asterisk`` (bool), ``error`` (str).
+    Handles 'AB' (case-insensitive) as absent and trailing '*' (e.g. '78*')
+    with an asterisk flag, while rejecting non-numeric or out-of-range marks.
     """
-    cleaned = str(raw_value).strip()
-    if not cleaned:
+    text = str(raw_value).strip()
+    if not text:
         return {
             "is_valid": False,
-            "score": np.nan,
+            "score": None,
             "is_absent": False,
             "has_asterisk": False,
-            "error": f"Blank mark in {subject_name}",
+            "error": f"{subject_name} mark is blank",
         }
 
-    if ABSENT_PATTERN.fullmatch(cleaned):
+    if text.upper() == "AB":
         return {
             "is_valid": True,
-            "score": np.nan,
+            "score": None,
             "is_absent": True,
             "has_asterisk": False,
             "error": "",
         }
 
-    match = MARK_PATTERN.fullmatch(cleaned)
+    match = MARK_PATTERN.match(text)
     if not match:
         return {
             "is_valid": False,
-            "score": np.nan,
+            "score": None,
             "is_absent": False,
             "has_asterisk": False,
-            "error": f"Invalid mark '{cleaned}' in {subject_name}",
+            "error": f"Invalid {subject_name} mark '{text}'",
         }
 
-    numeric_score = float(match.group(1))
-    has_asterisk = match.group(2) == "*"
+    numeric_part, asterisk_part = match.groups()
+    score = float(numeric_part)
 
-    if numeric_score < 0 or numeric_score > 100:
+    if score < 0 or score > 100:
         return {
             "is_valid": False,
-            "score": np.nan,
+            "score": None,
             "is_absent": False,
-            "has_asterisk": has_asterisk,
-            "error": f"Mark out of range (0-100) in {subject_name}: {cleaned}",
+            "has_asterisk": False,
+            "error": f"{subject_name} mark {score:g} is outside 0-100",
         }
 
     return {
         "is_valid": True,
-        "score": numeric_score,
+        "score": score,
         "is_absent": False,
-        "has_asterisk": has_asterisk,
+        "has_asterisk": asterisk_part == "*",
         "error": "",
     }
 
 
-def save_validation_log(log_entries, log_path):
-    """Save rejected rows and warnings to CSV with Row_Number and Reason."""
-    output_path = Path(log_path)
+def save_validation_errors(error_records: list[dict], output_path: Path) -> Path:
+    """Write rejected rows and warnings to output/validation_errors.csv."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    columns = ["Row_Number", "Status", "Roll_No", "Name", "Reason"]
-    log_df = pd.DataFrame(log_entries, columns=columns)
-    log_df.to_csv(output_path, index=False, encoding="utf-8")
+    columns = ["Row_Number", "Roll_No", "Name", "Status", "Reason"]
+    error_df = pd.DataFrame(error_records, columns=columns)
+    error_df.to_csv(output_path, index=False)
+    return output_path
 
 
-def validate_dataset(df, subjects=None, log_path="output/validation_errors.csv"):
-    """Validate every row of a loaded DataFrame and return clean records + summary.
+def validate_student_data(
+    raw_df: pd.DataFrame,
+    subject_names: list[str] | None = None,
+    error_log_path: str | Path = DEFAULT_ERROR_LOG_PATH,
+) -> dict:
+    """Validate all rows of a loaded student DataFrame and log errors/warnings.
 
-    One bad row never crashes the pipeline: errors are caught per row and logged.
-    Duplicates reject subsequent rows with the same valid Roll_No, keeping the
-    first valid record.
-
-    Args:
-        df (pd.DataFrame): Raw DataFrame from ``data_loader.load_student_file``.
-        subjects (dict | None): Mapping of subject column names to credits.
-        log_path (str | Path): Destination CSV path for errors and warnings.
-
-    Returns:
-        tuple[pd.DataFrame, list[dict], dict]:
-            - cleaned_df: Accepted student records with numeric marks and flags.
-            - log_entries: List of rejected/warning log dictionaries.
-            - summary: Counts of total, accepted, rejected, and warnings.
+    Returns a dictionary containing:
+    - valid_df: cleaned DataFrame of accepted student records
+    - error_records: list of rejected and warning log entries
+    - error_log_path: Path where validation_errors.csv was saved
+    - summary: counts of total, accepted, rejected, warning, absent, and asterisk entries
     """
-    active_subjects = subjects if subjects is not None else SUBJECTS
-    subject_names = list(active_subjects.keys())
+    subjects = list(subject_names) if subject_names is not None else list(DEFAULT_SUBJECT_NAMES)
 
     accepted_rows = []
-    log_entries = []
-    seen_roll_nos = set()
+    error_records = []
+    seen_rolls = set()
     rejected_count = 0
     warning_count = 0
+    absent_count = 0
+    asterisk_count = 0
 
-    for idx, row in df.iterrows():
-        # Row 1 in CSV/Excel is the header, so the first student row is Row 2.
-        row_number = idx + 2
-        raw_roll = str(row.get("Roll_No", "")).strip()
-        raw_name = str(row.get("Name", "")).strip()
+    for idx, row in raw_df.iterrows():
+        # Spreadsheet row number: header is row 1, first data row is row 2
+        row_num = int(idx) + 2
+        rejection_reasons = []
+        warning_reasons = []
 
-        try:
-            row_errors = []
-            row_warnings = []
-
-            # 1. Roll_No format check
-            roll_ok, roll_no, roll_err = validate_roll_no(raw_roll)
-            if not roll_ok:
-                row_errors.append(roll_err)
-            elif roll_no in seen_roll_nos:
-                row_errors.append(f"Duplicate Roll_No '{roll_no}' (first valid record kept)")
-
-            # 2. Name blank check
-            if not raw_name:
-                row_errors.append("Blank Name")
-
-            # 3. Attendance (0 - 100)
-            att_ok, attendance, att_err = parse_numeric_range(
-                row.get("Attendance", ""), "Attendance", 0.0, 100.0
+        roll_ok, roll_no, roll_err = validate_roll_no(row["Roll_No"])
+        if not roll_ok:
+            rejection_reasons.append(roll_err)
+        elif roll_no in seen_rolls:
+            rejection_reasons.append(
+                f"Duplicate Roll_No '{roll_no}' (kept first valid record)"
             )
-            if not att_ok:
-                row_errors.append(att_err)
 
-            # 4. Subject marks cleaning and validation
-            cleaned_subjects = {}
-            for subj in subject_names:
-                result = clean_mark(row.get(subj, ""), subject_name=subj)
-                if not result["is_valid"]:
-                    row_errors.append(result["error"])
-                cleaned_subjects[subj] = result
+        name = str(row["Name"]).strip()
+        if not name:
+            rejection_reasons.append("Name is blank")
 
-            # 5. Previous_CGPA (0 - 10) and Previous_Credits (>= 0)
-            cgpa_ok, prev_cgpa, cgpa_err = parse_numeric_range(
-                row.get("Previous_CGPA", ""), "Previous_CGPA", 0.0, 10.0
-            )
-            if not cgpa_ok:
-                row_errors.append(cgpa_err)
+        email_ok, email, email_warn = validate_email(row["Email"])
+        if not email_ok:
+            warning_reasons.append(email_warn)
 
-            cred_ok, prev_credits, cred_err = parse_numeric_range(
-                row.get("Previous_Credits", ""), "Previous_Credits", 0.0, None
-            )
-            if not cred_ok:
-                row_errors.append(cred_err)
+        mobile_ok, mobile, mobile_warn = validate_mobile(row["Mobile"])
+        if not mobile_ok:
+            warning_reasons.append(mobile_warn)
 
-            # 6. Email and Mobile (warnings only; row is still accepted if core fields pass)
-            email_ok, email, email_warn = validate_email(row.get("Email", ""))
-            if not email_ok:
-                row_warnings.append(email_warn)
+        att_ok, attendance, att_err = validate_numeric_range(
+            row["Attendance"], "Attendance", 0, 100
+        )
+        if not att_ok:
+            rejection_reasons.append(att_err)
 
-            mobile_ok, mobile, mobile_warn = validate_mobile(row.get("Mobile", ""))
-            if not mobile_ok:
-                row_warnings.append(mobile_warn)
+        prev_cgpa_ok, prev_cgpa, cgpa_err = validate_numeric_range(
+            row["Previous_CGPA"], "Previous_CGPA", 0, 10
+        )
+        if not prev_cgpa_ok:
+            rejection_reasons.append(cgpa_err)
 
-            # Reject if any critical error occurred.
-            if row_errors:
-                rejected_count += 1
-                log_entries.append({
-                    "Row_Number": row_number,
-                    "Status": "REJECTED",
-                    "Roll_No": raw_roll,
-                    "Name": raw_name,
-                    "Reason": "; ".join(row_errors),
-                })
-                continue
+        prev_cred_ok, prev_credits, cred_err = validate_numeric_range(
+            row["Previous_Credits"], "Previous_Credits", 0, None
+        )
+        if not prev_cred_ok:
+            rejection_reasons.append(cred_err)
 
-            # Record first valid occurrence of Roll_No.
-            seen_roll_nos.add(roll_no)
+        cleaned_marks = {}
+        row_absents = 0
+        row_asterisks = 0
+        for subject in subjects:
+            result = clean_mark(row[subject], subject)
+            cleaned_marks[subject] = result
+            if not result["is_valid"]:
+                rejection_reasons.append(result["error"])
+            else:
+                if result["is_absent"]:
+                    row_absents += 1
+                if result["has_asterisk"]:
+                    row_asterisks += 1
 
-            # Log warnings for kept rows with bad Email/Mobile.
-            if row_warnings:
-                warning_count += 1
-                log_entries.append({
-                    "Row_Number": row_number,
-                    "Status": "WARNING",
-                    "Roll_No": roll_no,
-                    "Name": raw_name,
-                    "Reason": "; ".join(row_warnings),
-                })
-
-            # Build cleaned student dictionary.
-            clean_record = {
-                "Roll_No": roll_no,
-                "Name": raw_name,
-                "Email": email,
-                "Mobile": mobile,
-                "Attendance": attendance,
-            }
-            for subj in subject_names:
-                subj_res = cleaned_subjects[subj]
-                clean_record[subj] = subj_res["score"]
-                clean_record[f"{subj}_Absent"] = subj_res["is_absent"]
-                clean_record[f"{subj}_Asterisk"] = subj_res["has_asterisk"]
-
-            clean_record["Previous_CGPA"] = prev_cgpa
-            clean_record["Previous_Credits"] = prev_credits
-            accepted_rows.append(clean_record)
-
-        except Exception as exc:
+        if rejection_reasons:
             rejected_count += 1
-            log_entries.append({
-                "Row_Number": row_number,
-                "Status": "REJECTED",
-                "Roll_No": raw_roll,
-                "Name": raw_name,
-                "Reason": f"Unexpected row error: {exc}",
-            })
+            error_records.append(
+                {
+                    "Row_Number": row_num,
+                    "Roll_No": roll_no or str(row["Roll_No"]).strip(),
+                    "Name": name,
+                    "Status": "REJECTED",
+                    "Reason": "; ".join(rejection_reasons),
+                }
+            )
+            continue
 
-    save_validation_log(log_entries, log_path)
-    cleaned_df = pd.DataFrame(accepted_rows)
+        # Accept record and mark roll number as seen only after all checks pass.
+        seen_rolls.add(roll_no)
+        absent_count += row_absents
+        asterisk_count += row_asterisks
 
-    summary = {
-        "total_rows": len(df),
-        "accepted_rows": len(cleaned_df),
-        "rejected_rows": rejected_count,
-        "warning_rows": warning_count,
-        "log_path": str(Path(log_path)),
+        if warning_reasons:
+            warning_count += 1
+            error_records.append(
+                {
+                    "Row_Number": row_num,
+                    "Roll_No": roll_no,
+                    "Name": name,
+                    "Status": "WARNING",
+                    "Reason": "; ".join(warning_reasons),
+                }
+            )
+
+        clean_record = {
+            "Roll_No": roll_no,
+            "Name": name,
+            "Email": email,
+            "Mobile": mobile,
+            "Attendance": attendance,
+        }
+        for subject in subjects:
+            mark_info = cleaned_marks[subject]
+            clean_record[subject] = (
+                np.nan if mark_info["is_absent"] else mark_info["score"]
+            )
+            clean_record[f"{subject}_Absent"] = mark_info["is_absent"]
+            clean_record[f"{subject}_Asterisk"] = mark_info["has_asterisk"]
+
+        clean_record["Previous_CGPA"] = prev_cgpa
+        clean_record["Previous_Credits"] = prev_credits
+        clean_record["Warnings"] = "; ".join(warning_reasons)
+        accepted_rows.append(clean_record)
+
+    valid_df = pd.DataFrame(accepted_rows)
+    saved_error_path = save_validation_errors(error_records, Path(error_log_path))
+
+    return {
+        "valid_df": valid_df,
+        "error_records": error_records,
+        "error_log_path": saved_error_path,
+        "summary": {
+            "total_rows": len(raw_df),
+            "accepted_rows": len(valid_df),
+            "rejected_rows": rejected_count,
+            "warning_rows": warning_count,
+            "absent_marks": absent_count,
+            "asterisk_marks": asterisk_count,
+        },
     }
-    return cleaned_df, log_entries, summary

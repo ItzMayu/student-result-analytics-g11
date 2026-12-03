@@ -1,87 +1,94 @@
-"""Load student marks datasets from CSV and Excel (.xlsx) files.
-
-Handles file existence checks, empty files, unsupported extensions,
-missing required columns, and reading Mobile numbers safely as text.
-"""
+"""Load student marks datasets from CSV or Excel (.xlsx) files."""
 
 from pathlib import Path
 import pandas as pd
 
 
-# Default subject dictionary (matches grading_rules.SUBJECTS).
-SUBJECTS = {
-    "Python_Programming": 4,
-    "Data_Structures": 4,
-    "Database_Systems": 3,
-    "Computer_Networks": 3,
-    "Software_Engineering": 3,
-}
+DEFAULT_SUBJECT_NAMES = [
+    "Python_Programming",
+    "Data_Structures",
+    "Database_Systems",
+    "Computer_Networks",
+    "Discrete_Math",
+]
 
-BASE_COLUMNS = ["Roll_No", "Name", "Email", "Mobile", "Attendance"]
-TAIL_COLUMNS = ["Previous_CGPA", "Previous_Credits"]
 SUPPORTED_EXTENSIONS = {".csv", ".xlsx"}
 
 
-def get_required_columns(subjects=None):
-    """Return the ordered list of required input column names."""
-    active_subjects = subjects if subjects is not None else SUBJECTS
-    return BASE_COLUMNS + list(active_subjects.keys()) + TAIL_COLUMNS
+def get_required_columns(subject_names: list[str] | None = None) -> list[str]:
+    """Return the required input column names in expected order."""
+    subjects = subject_names if subject_names is not None else DEFAULT_SUBJECT_NAMES
+    return (
+        ["Roll_No", "Name", "Email", "Mobile", "Attendance"]
+        + list(subjects)
+        + ["Previous_CGPA", "Previous_Credits"]
+    )
 
 
-def load_student_file(file_path, subjects=None):
-    """Load a CSV or Excel student marks file as raw string columns.
-
-    Reading all columns as strings (``dtype=str`` with ``keep_default_na=False``)
-    prevents Pandas from altering Mobile numbers, stripping leading zeros, or
-    turning marks like '78*' and 'AB' into mixed types before validation.
-
-    Args:
-        file_path (str | Path): Path to the input ``.csv`` or ``.xlsx`` file.
-        subjects (dict | None): Optional mapping of subject names to credits.
-
-    Returns:
-        pd.DataFrame: Raw loaded data with stripped column header names.
-
-    Raises:
-        FileNotFoundError: If the file does not exist.
-        ValueError: If the format is unsupported, the file is empty,
-            the file cannot be parsed, or required columns are missing.
-    """
+def validate_file_path(file_path: str | Path) -> Path:
+    """Validate that the input file exists, is non-empty, and has a supported format."""
     path = Path(file_path)
 
     if not path.exists() or not path.is_file():
         raise FileNotFoundError(f"Input file not found: {path}")
 
-    extension = path.suffix.lower()
-    if extension not in SUPPORTED_EXTENSIONS:
+    if path.stat().st_size == 0:
+        raise ValueError(f"Input file is empty (0 bytes): {path}")
+
+    ext = path.suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
         raise ValueError(
-            f"Unsupported file format '{extension}'. Please provide a .csv or .xlsx file."
+            f"Unsupported file format '{ext}'. Please provide a .csv or .xlsx file."
         )
 
-    if path.stat().st_size == 0:
-        raise ValueError(f"Input file is empty: {path}")
+    return path
 
+
+def load_raw_dataframe(path: Path) -> pd.DataFrame:
+    """Read a CSV or Excel file into a DataFrame with all values preserved as strings."""
+    ext = path.suffix.lower()
     try:
-        if extension == ".csv":
+        if ext == ".csv":
             df = pd.read_csv(path, dtype=str, keep_default_na=False)
         else:
-            df = pd.read_excel(path, dtype=str, keep_default_na=False, engine="openpyxl")
+            df = pd.read_excel(
+                path,
+                dtype=str,
+                keep_default_na=False,
+                engine="openpyxl",
+            )
     except pd.errors.EmptyDataError as exc:
-        raise ValueError(f"Input file has no data: {path}") from exc
+        raise ValueError(f"Input file contains no data or headers: {path}") from exc
     except Exception as exc:
-        raise ValueError(f"Failed to read file '{path}': {exc}") from exc
+        raise ValueError(f"Failed to read '{path.name}': {exc}") from exc
 
-    # Clean accidental whitespace in column headers.
+    # Clean whitespace around column names so minor header spacing does not fail.
     df.columns = [str(col).strip() for col in df.columns]
+    return df
 
-    if df.empty:
-        raise ValueError(f"Input file contains no student records: {path}")
 
-    required_columns = get_required_columns(subjects)
-    missing_columns = [col for col in required_columns if col not in df.columns]
-    if missing_columns:
+def check_required_columns(
+    df: pd.DataFrame,
+    subject_names: list[str] | None = None,
+) -> None:
+    """Ensure the loaded DataFrame is non-empty and contains all required columns."""
+    required = get_required_columns(subject_names)
+    missing = [col for col in required if col not in df.columns]
+    if missing:
         raise ValueError(
-            f"Missing required column(s): {', '.join(missing_columns)}"
+            f"Missing required column(s): {', '.join(missing)}"
         )
 
+    if df.empty:
+        raise ValueError("Input file has headers but contains 0 student rows.")
+
+
+def load_student_file(
+    file_path: str | Path,
+    subject_names: list[str] | None = None,
+) -> pd.DataFrame:
+    """Load and perform structural checks on a CSV or Excel student marks file."""
+    path = validate_file_path(file_path)
+    df = load_raw_dataframe(path)
+    check_required_columns(df, subject_names=subject_names)
     return df

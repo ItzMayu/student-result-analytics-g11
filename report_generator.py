@@ -3,246 +3,284 @@
 from pathlib import Path
 import pandas as pd
 
-from grading_rules import SUBJECTS
+from grading_rules import SUBJECT_CREDITS
 
 
-def format_mark_display(row, subject_name):
-    """Format a subject mark for display (e.g. 'AB', '78*', or '89.5')."""
-    if bool(row.get(f"{subject_name}_Absent", False)):
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "output"
+
+
+def format_mark_display(mark_value, is_absent: bool, has_asterisk: bool) -> str:
+    """Format a subject mark for display, preserving AB and asterisk flags."""
+    if is_absent or pd.isna(mark_value):
         return "AB"
-
-    score = float(row[subject_name])
-    score_text = f"{score:g}"
-    if bool(row.get(f"{subject_name}_Asterisk", False)):
-        return f"{score_text}*"
-    return score_text
+    numeric = float(mark_value)
+    text = f"{int(numeric)}" if numeric.is_integer() else f"{numeric:.2f}".rstrip("0").rstrip(".")
+    return f"{text}*" if has_asterisk else text
 
 
-def build_student_report_text(row, subjects=None):
-    """Format a single student's complete text report card."""
-    active_subjects = subjects if subjects is not None else SUBJECTS
+def build_student_report_text(
+    row: pd.Series,
+    subject_credits: dict[str, int | float] | None = None,
+) -> str:
+    """Build the formatted text content for one student's report card."""
+    credits_map = subject_credits if subject_credits is not None else SUBJECT_CREDITS
+    has_absence = bool(row["Has_Absence"])
+    has_any_asterisk = any(bool(row[f"{subj}_Asterisk"]) for subj in credits_map)
+
     lines = [
         "=" * 72,
-        "                   STUDENT PERFORMANCE REPORT CARD",
+        "                AUTOMATED STUDENT RESULT REPORT CARD",
         "=" * 72,
-        f"Roll No    : {row['Roll_No']}",
-        f"Name       : {row['Name']}",
-        f"Email      : {row['Email'] if row['Email'] else 'N/A'}",
-        f"Mobile     : {row['Mobile'] if row['Mobile'] else 'N/A'}",
-        f"Attendance : {float(row['Attendance']):g}%",
-        "-" * 72,
-        f"{'Subject':<24} {'Credits':>7} {'Marks':>10} {'Grade':>7} {'Points':>8}  {'Note'}",
-        "-" * 72,
+        f"Roll No          : {row['Roll_No']}",
+        f"Name             : {row['Name']}",
+        f"Email            : {row['Email'] or 'N/A'}",
+        f"Mobile           : {row['Mobile'] or 'N/A'}",
+        f"Attendance       : {float(row['Attendance']):g}%",
+        f"Previous CGPA    : {float(row['Previous_CGPA']):.2f} "
+        f"(Previous Credits: {float(row['Previous_Credits']):g})",
     ]
 
-    for subj, credit in active_subjects.items():
-        mark_str = format_mark_display(row, subj)
-        grade = row[f"{subj}_Grade"]
-        points = int(row[f"{subj}_Grade_Point"])
+    if str(row.get("Warnings", "")).strip():
+        lines.append(f"Data Warning(s)  : {row['Warnings']}")
 
-        note = ""
-        if bool(row.get(f"{subj}_Absent", False)):
-            note = "Absent (Fail)"
-        elif bool(row.get(f"{subj}_Asterisk", False)):
-            note = "Asterisk (*) recorded"
+    lines.extend(
+        [
+            "-" * 72,
+            f"{'Subject':<24} {'Marks':>8} {'Grade':>7} {'GP':>5} {'Credits':>9} {'Status':>10}",
+            "-" * 72,
+        ]
+    )
 
+    for subject, credit in credits_map.items():
+        is_absent = bool(row[f"{subject}_Absent"])
+        has_asterisk = bool(row[f"{subject}_Asterisk"])
+        mark_str = format_mark_display(row[subject], is_absent, has_asterisk)
+        grade = row[f"{subject}_Grade"]
+        gp = int(row[f"{subject}_GP"])
+        status = "ABSENT" if is_absent else ("PASS" if bool(row[f"{subject}_Pass"]) else "FAIL")
         lines.append(
-            f"{subj:<24} {credit:>7} {mark_str:>10} {grade:>7} {points:>8}  {note}"
+            f"{subject:<24} {mark_str:>8} {grade:>7} {gp:>5} {credit:>9g} {status:>10}"
         )
 
     lines.append("-" * 72)
 
-    has_absence = bool(row.get("Has_Absence", False))
+    if has_any_asterisk:
+        lines.append("* Note: Asterisk recorded from input marks file.")
+
     total_str = f"{float(row['Total_Marks']):g} / {float(row['Max_Marks']):g}"
     pct_str = f"{float(row['Percentage']):.2f}%"
 
     if has_absence:
-        lines.append(f"Total Marks (AB counted as 0) : {total_str}")
-        lines.append(f"Percentage  (AB counted as 0) : {pct_str}")
+        lines.append(f"Total Marks (counting AB as 0) : {total_str}")
+        lines.append(f"Percentage  (counting AB as 0) : {pct_str}")
     else:
-        lines.append(f"Total Marks                   : {total_str}")
-        lines.append(f"Percentage                    : {pct_str}")
+        lines.append(f"Total Marks                    : {total_str}")
+        lines.append(f"Percentage                     : {pct_str}")
 
-    lines.extend([
-        f"Previous CGPA / Credits       : {float(row['Previous_CGPA']):.2f} / {float(row['Previous_Credits']):g}",
-        f"SGPA                          : {float(row['SGPA']):.2f}",
-        f"CGPA                          : {float(row['CGPA']):.2f}",
-        f"Result                        : {row['Result']}",
-        "-" * 72,
-    ])
+    lines.extend(
+        [
+            f"Current Semester Credits       : {float(row['Current_Credits']):g}",
+            f"SGPA                           : {float(row['SGPA']):.2f}",
+            f"CGPA                           : {float(row['CGPA']):.2f}",
+            f"Overall Result                 : {row['Overall_Result']}",
+            "-" * 72,
+        ]
+    )
 
-    is_at_risk = bool(row.get("At_Risk", False))
-    reasons_text = str(row.get("At_Risk_Reasons", "")).strip()
-    lines.append(f"At-Risk Status : {'YES' if is_at_risk else 'NO'}")
-    if is_at_risk and reasons_text:
-        lines.append("At-Risk Reasons:")
-        for reason in reasons_text.split("; "):
-            lines.append(f"  - {reason}")
+    if bool(row["Is_At_Risk"]):
+        lines.append("At-Risk Status   : FLAGGED")
+        lines.append("At-Risk Reasons  :")
+        for reason in str(row["At_Risk_Reasons"]).split("; "):
+            if reason:
+                lines.append(f"  - {reason}")
     else:
-        lines.append("At-Risk Reasons: None")
+        lines.append("At-Risk Status   : NOT AT RISK")
+        lines.append("At-Risk Reasons  : None")
 
     lines.append("=" * 72)
     return "\n".join(lines) + "\n"
 
 
-def generate_individual_report_cards(graded_df, subjects=None, report_dir="output/report_cards"):
-    """Write one .txt report card file per accepted student."""
-    active_subjects = subjects if subjects is not None else SUBJECTS
-    target_dir = Path(report_dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
+def generate_report_cards(
+    graded_df: pd.DataFrame,
+    subject_credits: dict[str, int | float] | None = None,
+    report_cards_dir: str | Path = DEFAULT_OUTPUT_DIR / "report_cards",
+) -> tuple[Path, int]:
+    """Write one .txt report card per accepted student and return (dir_path, count)."""
+    out_dir = Path(report_cards_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    generated_paths = []
+    credits_map = subject_credits if subject_credits is not None else SUBJECT_CREDITS
+    count = 0
     for _, row in graded_df.iterrows():
-        row_dict = row.to_dict()
-        card_text = build_student_report_text(row_dict, active_subjects)
-        file_path = target_dir / f"{row_dict['Roll_No']}.txt"
-        file_path.write_text(card_text, encoding="utf-8")
-        generated_paths.append(file_path)
+        card_text = build_student_report_text(row, credits_map)
+        card_path = out_dir / f"{row['Roll_No']}.txt"
+        card_path.write_text(card_text, encoding="utf-8")
+        count += 1
 
-    return generated_paths
-
-
-def save_combined_results(graded_df, subjects=None, output_path="output/combined_results.csv"):
-    """Save the combined processed results table for all accepted students."""
-    active_subjects = subjects if subjects is not None else SUBJECTS
-    save_path = Path(output_path)
-    save_path.parent.mkdir(parents=True, exist_ok=True)
-
-    rows = []
-    for _, row in graded_df.iterrows():
-        row_dict = row.to_dict()
-        entry = {
-            "Roll_No": row_dict["Roll_No"],
-            "Name": row_dict["Name"],
-            "Email": row_dict["Email"],
-            "Mobile": str(row_dict["Mobile"]),
-            "Attendance": row_dict["Attendance"],
-        }
-        for subj in active_subjects:
-            entry[subj] = format_mark_display(row_dict, subj)
-            entry[f"{subj}_Grade"] = row_dict[f"{subj}_Grade"]
-            entry[f"{subj}_Grade_Point"] = int(row_dict[f"{subj}_Grade_Point"])
-
-        entry["Previous_CGPA"] = row_dict["Previous_CGPA"]
-        entry["Previous_Credits"] = row_dict["Previous_Credits"]
-        entry["Total_Marks"] = row_dict["Total_Marks"]
-        entry["Percentage"] = row_dict["Percentage"]
-        entry["Has_Absence"] = row_dict["Has_Absence"]
-        entry["SGPA"] = row_dict["SGPA"]
-        entry["CGPA"] = row_dict["CGPA"]
-        entry["Result"] = row_dict["Result"]
-        entry["At_Risk"] = row_dict.get("At_Risk", False)
-        entry["At_Risk_Reasons"] = row_dict.get("At_Risk_Reasons", "")
-        rows.append(entry)
-
-    combined_df = pd.DataFrame(rows)
-    combined_df.to_csv(save_path, index=False, encoding="utf-8")
-    return str(save_path)
+    return out_dir, count
 
 
-def save_toppers_list(top_students_df, output_path="output/toppers_list.csv"):
-    """Save the ranked topper list (including rank-10 ties) to CSV."""
-    save_path = Path(output_path)
-    save_path.parent.mkdir(parents=True, exist_ok=True)
+def save_combined_results(
+    graded_df: pd.DataFrame,
+    subject_credits: dict[str, int | float] | None = None,
+    output_path: str | Path = DEFAULT_OUTPUT_DIR / "combined_results.csv",
+) -> Path:
+    """Save the complete graded dataset with clearly ordered columns to CSV."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
 
-    columns = [
-        "Rank",
-        "Roll_No",
-        "Name",
-        "SGPA",
-        "Total_Marks",
-        "Percentage",
-        "CGPA",
-        "Attendance",
-    ]
-    if top_students_df.empty:
-        pd.DataFrame(columns=columns).to_csv(save_path, index=False, encoding="utf-8")
-    else:
-        top_students_df[columns].to_csv(save_path, index=False, encoding="utf-8")
+    credits_map = subject_credits if subject_credits is not None else SUBJECT_CREDITS
+    export_df = graded_df.copy()
 
-    return str(save_path)
+    # Format subject display columns so AB shows clearly in combined results too.
+    ordered_cols = ["Roll_No", "Name", "Email", "Mobile", "Attendance"]
+    for subject in credits_map:
+        export_df[subject] = [
+            "AB" if bool(row[f"{subject}_Absent"]) else row[subject]
+            for _, row in export_df.iterrows()
+        ]
+        ordered_cols.extend(
+            [
+                subject,
+                f"{subject}_Asterisk",
+                f"{subject}_Grade",
+                f"{subject}_GP",
+                f"{subject}_Pass",
+            ]
+        )
+
+    ordered_cols.extend(
+        [
+            "Previous_CGPA",
+            "Previous_Credits",
+            "Current_Credits",
+            "Has_Absence",
+            "Total_Marks",
+            "Max_Marks",
+            "Percentage",
+            "SGPA",
+            "CGPA",
+            "Overall_Result",
+            "Is_At_Risk",
+            "At_Risk_Reasons",
+            "Warnings",
+        ]
+    )
+
+    available_cols = [col for col in ordered_cols if col in export_df.columns]
+    export_df[available_cols].to_csv(path, index=False)
+    return path
 
 
-def save_class_summary(analytics_results, validation_summary=None, output_path="output/class_summary.txt"):
-    """Write a comprehensive human-readable class performance summary report."""
-    save_path = Path(output_path)
-    save_path.parent.mkdir(parents=True, exist_ok=True)
+def save_toppers_list(
+    toppers_df: pd.DataFrame,
+    output_path: str | Path = DEFAULT_OUTPUT_DIR / "toppers.csv",
+) -> Path:
+    """Save the top 10 (including ties) passed students to CSV."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    toppers_df.to_csv(path, index=False)
+    return path
+
+
+def save_class_summary(
+    analytics_result: dict,
+    validation_summary: dict | None = None,
+    output_path: str | Path = DEFAULT_OUTPUT_DIR / "class_summary.txt",
+) -> Path:
+    """Write a readable class-wide performance summary report to a text file."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    overall = analytics_result["overall_stats"]
+    subject_stats_df = analytics_result["subject_stats_df"]
+    grade_dist = analytics_result["grade_distribution"]
+    toppers_df = analytics_result["toppers_df"]
 
     lines = [
         "=" * 78,
-        "           CLASS PERFORMANCE ANALYTICS SUMMARY (GROUP G11)",
+        "          CLASS-WIDE PERFORMANCE SUMMARY (GROUP G11)",
         "=" * 78,
     ]
 
     if validation_summary:
-        lines.extend([
-            "DATA VALIDATION OVERVIEW:",
-            f"  Total Input Rows : {validation_summary.get('total_rows', 0)}",
-            f"  Accepted Rows    : {validation_summary.get('accepted_rows', 0)}",
-            f"  Rejected Rows    : {validation_summary.get('rejected_rows', 0)}",
-            f"  Warning Rows     : {validation_summary.get('warning_rows', 0)}",
+        lines.extend(
+            [
+                "VALIDATION SUMMARY",
+                f"  Total Input Rows   : {validation_summary['total_rows']}",
+                f"  Accepted Rows      : {validation_summary['accepted_rows']}",
+                f"  Rejected Rows      : {validation_summary['rejected_rows']}",
+                f"  Warning Rows       : {validation_summary['warning_rows']}",
+                "-" * 78,
+            ]
+        )
+
+    lines.extend(
+        [
+            "OVERALL CLASS METRICS",
+            f"  Accepted Students      : {overall['total_students']}",
+            f"  Passed All Subjects    : {overall['passed_students']}",
+            f"  Failed / Absent        : {overall['failed_students']}",
+            f"  Overall Pass %         : {overall['overall_pass_percentage']:.2f}%",
+            f"  Students with Absence  : {overall['students_with_absence']}",
+            f"  At-Risk Students       : {overall['at_risk_students']}",
+            f"  Mean SGPA              : {overall['mean_sgpa']:.2f}",
+            f"  Mean CGPA              : {overall['mean_cgpa']:.2f}",
+            f"  Highest SGPA           : {overall['highest_sgpa']:.2f}",
+            f"  Lowest SGPA            : {overall['lowest_sgpa']:.2f}",
             "-" * 78,
-        ])
+            "SUBJECT-WISE STATISTICS (AB excluded from averages; included in Pass %)",
+            subject_stats_df.to_string(index=False) if not subject_stats_df.empty else "  No data",
+            "-" * 78,
+            "OVERALL GRADE DISTRIBUTION (Across All Subjects)",
+            "  " + " | ".join(f"{grade}: {count}" for grade, count in grade_dist.items()),
+            "-" * 78,
+            "TOP 10 STUDENTS (Passed All Subjects; Tied Ranks Included)",
+            toppers_df.to_string(index=False) if not toppers_df.empty else "  No passing students",
+            "-" * 78,
+            "Note: Failed credits stay in the SGPA/CGPA denominator; backlog re-attempts are not handled.",
+            "=" * 78,
+        ]
+    )
 
-    lines.extend([
-        "OVERALL CLASS RESULT:",
-        f"  Total Accepted Students : {analytics_results['total_students']}",
-        f"  Students Passed (All)   : {analytics_results['overall_pass_count']}",
-        f"  Overall Pass Percentage : {analytics_results['overall_pass_percentage']:.2f}%",
-        f"  At-Risk Students Count  : {len(analytics_results['at_risk_students'])}",
-        "-" * 78,
-        "SUBJECT-WISE STATISTICS (Absences excluded from Mean/Median/Min/Max/SD; included in Pass %):",
-        analytics_results["subject_stats"].to_string(index=False),
-        "-" * 78,
-        "OVERALL GRADE DISTRIBUTION (Across all subject enrollments):",
-        "  " + ", ".join(
-            f"{grade}: {count}"
-            for grade, count in analytics_results["overall_grade_distribution"].items()
-        ),
-        "",
-        "PER-SUBJECT GRADE DISTRIBUTION:",
-        analytics_results["subject_grade_distribution"].to_string(index=False),
-        "-" * 78,
-        "TOP 10 PASSING STUDENTS (Ranked by SGPA, then Total Marks; ties included):",
-    ])
-
-    top_df = analytics_results["top_students"]
-    if top_df.empty:
-        lines.append("  No passing students to rank.")
-    else:
-        display_cols = ["Rank", "Roll_No", "Name", "SGPA", "Total_Marks", "Percentage", "CGPA"]
-        lines.append(top_df[display_cols].to_string(index=False))
-
-    lines.append("=" * 78)
-    save_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return str(save_path)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
 
 
-def generate_all_reports(analytics_results, validation_summary=None, subjects=None, output_dir="output"):
-    """Generate report cards, combined results CSV, topper list, and class summary."""
+def generate_all_reports(
+    graded_df: pd.DataFrame,
+    analytics_result: dict,
+    subject_credits: dict[str, int | float] | None = None,
+    output_dir: str | Path = DEFAULT_OUTPUT_DIR,
+    validation_summary: dict | None = None,
+) -> dict:
+    """Generate individual report cards, combined CSV, topper CSV, and class summary."""
     out_dir = Path(output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    graded_df = analytics_results["graded_df"]
-    card_paths = generate_individual_report_cards(
-        graded_df, subjects=subjects, report_dir=out_dir / "report_cards"
+    cards_dir, card_count = generate_report_cards(
+        graded_df,
+        subject_credits=subject_credits,
+        report_cards_dir=out_dir / "report_cards",
     )
     combined_path = save_combined_results(
-        graded_df, subjects=subjects, output_path=out_dir / "combined_results.csv"
+        graded_df,
+        subject_credits=subject_credits,
+        output_path=out_dir / "combined_results.csv",
     )
     toppers_path = save_toppers_list(
-        analytics_results["top_students"], output_path=out_dir / "toppers_list.csv"
+        analytics_result["toppers_df"],
+        output_path=out_dir / "toppers.csv",
     )
     summary_path = save_class_summary(
-        analytics_results,
+        analytics_result,
         validation_summary=validation_summary,
         output_path=out_dir / "class_summary.txt",
     )
 
     return {
-        "report_cards_count": len(card_paths),
-        "report_cards_dir": str(out_dir / "report_cards"),
+        "report_cards_dir": cards_dir,
+        "report_card_count": card_count,
         "combined_results_path": combined_path,
-        "toppers_list_path": toppers_path,
+        "toppers_path": toppers_path,
         "class_summary_path": summary_path,
     }

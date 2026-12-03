@@ -1,201 +1,194 @@
-"""Custom grading, SGPA/CGPA calculation, and at-risk rule definitions.
-
-Keep subject names, credits, and at-risk thresholds here so policy changes
-can be made in one place without rewriting downstream analytics or reports.
-"""
+"""Custom grading module for subject grades, SGPA/CGPA, and at-risk rules."""
 
 import pandas as pd
 
 
-# Subject names mapped to their credit weights (total = 17 credits).
-SUBJECTS = {
+# Keep subject names and credits in one dictionary so they are easy to change.
+SUBJECT_CREDITS = {
     "Python_Programming": 4,
     "Data_Structures": 4,
     "Database_Systems": 3,
     "Computer_Networks": 3,
-    "Software_Engineering": 3,
+    "Discrete_Math": 4,
 }
 
-# Named constants for pass/fail and at-risk thresholds.
-PASS_MARK = 40.0
-MIN_SGPA = 5.0
-MIN_CGPA = 5.0
-MIN_ATTENDANCE = 75.0
+# Named threshold constants for pass/fail and at-risk rules
+PASS_MARK_THRESHOLD = 40.0
+AT_RISK_SGPA_THRESHOLD = 5.0
+AT_RISK_CGPA_THRESHOLD = 5.0
+AT_RISK_ATTENDANCE_THRESHOLD = 75.0
 
 
-def get_grade_and_points(mark, is_absent=False):
-    """Return (grade_letter, grade_point) for a subject score using if/elif/else.
-
-    Grade scale:
-    - 90 to 100   : O  (10)
-    - 80 to < 90  : A+ (9)
-    - 70 to < 80  : A  (8)
-    - 60 to < 70  : B+ (7)
-    - 50 to < 60  : B  (6)
-    - 40 to < 50  : P  (4)
-    - < 40 or AB  : F  (0)
-    """
-    if is_absent or mark is None or pd.isna(mark):
+def get_grade_and_points(
+    marks: float | None,
+    is_absent: bool = False,
+) -> tuple[str, int]:
+    """Return (letter_grade, grade_point) for a subject mark using if/elif/else."""
+    if is_absent or marks is None or pd.isna(marks):
         return "F", 0
 
-    score = float(mark)
-    if score < 0 or score > 100:
-        raise ValueError(f"Mark must be between 0 and 100, got {score}")
+    if marks < 0 or marks > 100:
+        raise ValueError(f"Marks must be between 0 and 100, got {marks}")
 
-    if score >= 90:
+    if marks >= 90:
         return "O", 10
-    elif score >= 80:
+    elif marks >= 80:
         return "A+", 9
-    elif score >= 70:
+    elif marks >= 70:
         return "A", 8
-    elif score >= 60:
+    elif marks >= 60:
         return "B+", 7
-    elif score >= 50:
+    elif marks >= 50:
         return "B", 6
-    elif score >= 40:
+    elif marks >= 40:
         return "P", 4
     else:
         return "F", 0
 
 
-def calculate_sgpa(subject_grade_points, subjects=None):
-    """Compute SGPA = sum(grade_point * credit) / sum(all registered credits).
-
-    Failed/absent credits stay in the denominator (no backlog re-attempts).
-    """
-    active_subjects = subjects if subjects is not None else SUBJECTS
-    total_credits = sum(active_subjects.values())
+def calculate_sgpa(
+    grade_points_by_subject: dict[str, int],
+    subject_credits: dict[str, int | float] | None = None,
+) -> float:
+    """Compute SGPA = sum(grade_point * credit) / sum(all registered credits)."""
+    credits_map = subject_credits if subject_credits is not None else SUBJECT_CREDITS
+    total_credits = sum(credits_map.values())
     if total_credits <= 0:
-        raise ValueError("Total registered credits must be greater than 0.")
+        raise ValueError("Total registered credits must be greater than zero.")
 
-    weighted_sum = 0.0
-    for subject_name, credit in active_subjects.items():
-        grade_point = subject_grade_points.get(subject_name, 0)
-        weighted_sum += grade_point * credit
+    weighted_points = 0.0
+    for subject, credit in credits_map.items():
+        if subject not in grade_points_by_subject:
+            raise KeyError(f"Missing grade points for subject '{subject}'")
+        weighted_points += grade_points_by_subject[subject] * credit
 
-    return round(weighted_sum / total_credits, 2)
+    return round(weighted_points / total_credits, 2)
 
 
-def calculate_cgpa(previous_cgpa, previous_credits, sgpa, current_credits):
-    """Compute cumulative CGPA across previous and current semesters.
-
-    For a first-semester student with 0 previous credits, CGPA equals SGPA.
-    """
-    if previous_credits < 0 or current_credits < 0:
-        raise ValueError("Credits cannot be negative.")
+def calculate_cgpa(
+    previous_cgpa: float,
+    previous_credits: float,
+    sgpa: float,
+    current_credits: float,
+) -> float:
+    """Compute cumulative CGPA; equals SGPA when previous_credits is 0."""
+    if previous_credits < 0 or current_credits <= 0:
+        raise ValueError("Credits must be non-negative and current credits > 0.")
 
     if previous_credits == 0:
-        return round(float(sgpa), 2)
+        return round(sgpa, 2)
 
     total_credits = previous_credits + current_credits
-    if total_credits <= 0:
-        raise ValueError("Total credits must be greater than 0.")
-
-    weighted_cgpa = (
-        (float(previous_cgpa) * float(previous_credits))
-        + (float(sgpa) * float(current_credits))
-    ) / float(total_credits)
-
-    return round(weighted_cgpa, 2)
+    cumulative = (previous_cgpa * previous_credits + sgpa * current_credits) / total_credits
+    return round(cumulative, 2)
 
 
-def get_at_risk_reasons(student_record, subjects=None):
-    """Return a list of all reasons why a student is flagged as at-risk.
-
-    A student is flagged if any of the following apply:
-    - Any subject is failed (F) or absent (AB)
-    - SGPA < MIN_SGPA (5.0)
-    - CGPA < MIN_CGPA (5.0)
-    - Attendance < MIN_ATTENDANCE (75.0)
-    """
-    active_subjects = subjects if subjects is not None else SUBJECTS
+def evaluate_at_risk(
+    subject_results: dict[str, dict],
+    sgpa: float,
+    cgpa: float,
+    attendance: float,
+) -> tuple[bool, list[str]]:
+    """Check all at-risk conditions using loops and return (is_at_risk, reasons)."""
     reasons = []
 
-    for subj in active_subjects:
-        is_absent = bool(student_record.get(f"{subj}_Absent", False))
-        grade = student_record.get(f"{subj}_Grade", "")
-        mark = student_record.get(subj)
+    for subject, info in subject_results.items():
+        if info["is_absent"]:
+            reasons.append(f"Absent in {subject}")
+        elif info["grade"] == "F":
+            reasons.append(
+                f"Failed {subject} ({info['marks']:g} < {PASS_MARK_THRESHOLD:g})"
+            )
 
-        if is_absent:
-            reasons.append(f"Absent in {subj}")
-        elif grade == "F":
-            reasons.append(f"Failed {subj} ({float(mark):g}/100)")
+    if sgpa < AT_RISK_SGPA_THRESHOLD:
+        reasons.append(f"SGPA below {AT_RISK_SGPA_THRESHOLD:.1f} ({sgpa:.2f})")
 
-    sgpa = float(student_record.get("SGPA", 0.0))
-    if sgpa < MIN_SGPA:
-        reasons.append(f"Low SGPA ({sgpa:.2f} < {MIN_SGPA:.1f})")
+    if cgpa < AT_RISK_CGPA_THRESHOLD:
+        reasons.append(f"CGPA below {AT_RISK_CGPA_THRESHOLD:.1f} ({cgpa:.2f})")
 
-    cgpa = float(student_record.get("CGPA", 0.0))
-    if cgpa < MIN_CGPA:
-        reasons.append(f"Low CGPA ({cgpa:.2f} < {MIN_CGPA:.1f})")
+    if attendance < AT_RISK_ATTENDANCE_THRESHOLD:
+        reasons.append(
+            f"Attendance below {AT_RISK_ATTENDANCE_THRESHOLD:g}% ({attendance:g}%)"
+        )
 
-    attendance = float(student_record.get("Attendance", 0.0))
-    if attendance < MIN_ATTENDANCE:
-        reasons.append(f"Low Attendance ({attendance:g}% < {MIN_ATTENDANCE:g}%)")
-
-    return reasons
+    return len(reasons) > 0, reasons
 
 
-def grade_students(cleaned_df, subjects=None):
-    """Apply subject grading, totals, percentages, SGPA, and CGPA to all rows.
+def apply_grading(
+    valid_df: pd.DataFrame,
+    subject_credits: dict[str, int | float] | None = None,
+) -> pd.DataFrame:
+    """Compute subject grades, totals, SGPA, CGPA, result, and at-risk flags for all rows."""
+    credits_map = subject_credits if subject_credits is not None else SUBJECT_CREDITS
+    current_credits = sum(credits_map.values())
+    max_marks = 100.0 * len(credits_map)
 
-    Args:
-        cleaned_df (pd.DataFrame): Validated student records from ``validator.py``.
-        subjects (dict | None): Mapping of subject column names to credits.
+    graded_df = valid_df.copy()
+    if graded_df.empty:
+        return graded_df
 
-    Returns:
-        pd.DataFrame: Copy of ``cleaned_df`` enriched with grade and GPA columns.
-    """
-    active_subjects = subjects if subjects is not None else SUBJECTS
-    current_credits = sum(active_subjects.values())
-    max_total_marks = len(active_subjects) * 100.0
-
-    if cleaned_df.empty:
-        return cleaned_df.copy()
-
-    graded_rows = []
-    for _, row in cleaned_df.iterrows():
-        record = row.to_dict()
-        subject_grade_points = {}
+    computed_rows = []
+    for _, row in graded_df.iterrows():
+        subject_results = {}
+        grade_points = {}
         total_marks = 0.0
         has_absence = False
         passed_all = True
+        row_computed = {}
 
-        for subj in active_subjects:
-            is_absent = bool(record.get(f"{subj}_Absent", False))
-            score = record.get(subj)
-
-            grade, grade_point = get_grade_and_points(score, is_absent=is_absent)
-            record[f"{subj}_Grade"] = grade
-            record[f"{subj}_Grade_Point"] = grade_point
-            subject_grade_points[subj] = grade_point
+        for subject in credits_map:
+            is_absent = bool(row[f"{subject}_Absent"])
+            raw_mark = row[subject]
+            grade, gp = get_grade_and_points(raw_mark, is_absent=is_absent)
 
             if is_absent:
                 has_absence = True
                 passed_all = False
-                # Absent counts as 0 in total marks and percentage.
+                numeric_mark = 0.0
             else:
-                total_marks += float(score)
+                numeric_mark = float(raw_mark)
+                total_marks += numeric_mark
                 if grade == "F":
                     passed_all = False
 
-        sgpa = calculate_sgpa(subject_grade_points, active_subjects)
+            subject_passed = (not is_absent) and (grade != "F")
+            row_computed[f"{subject}_Grade"] = grade
+            row_computed[f"{subject}_GP"] = gp
+            row_computed[f"{subject}_Pass"] = subject_passed
+
+            grade_points[subject] = gp
+            subject_results[subject] = {
+                "marks": None if is_absent else numeric_mark,
+                "is_absent": is_absent,
+                "grade": grade,
+            }
+
+        sgpa = calculate_sgpa(grade_points, credits_map)
         cgpa = calculate_cgpa(
-            record["Previous_CGPA"],
-            record["Previous_Credits"],
+            float(row["Previous_CGPA"]),
+            float(row["Previous_Credits"]),
             sgpa,
             current_credits,
         )
+        percentage = round((total_marks / max_marks) * 100.0, 2)
+        is_at_risk, reasons = evaluate_at_risk(
+            subject_results=subject_results,
+            sgpa=sgpa,
+            cgpa=cgpa,
+            attendance=float(row["Attendance"]),
+        )
 
-        record["Total_Marks"] = round(total_marks, 2)
-        record["Max_Marks"] = max_total_marks
-        record["Percentage"] = round((total_marks / max_total_marks) * 100.0, 2)
-        record["Has_Absence"] = has_absence
-        record["Passed_All_Subjects"] = passed_all
-        record["Result"] = "PASS" if passed_all else "FAIL"
-        record["SGPA"] = sgpa
-        record["CGPA"] = cgpa
+        row_computed["Has_Absence"] = has_absence
+        row_computed["Total_Marks"] = round(total_marks, 2)
+        row_computed["Max_Marks"] = max_marks
+        row_computed["Percentage"] = percentage
+        row_computed["Current_Credits"] = current_credits
+        row_computed["SGPA"] = sgpa
+        row_computed["CGPA"] = cgpa
+        row_computed["Overall_Result"] = "PASS" if passed_all else "FAIL"
+        row_computed["Is_At_Risk"] = is_at_risk
+        row_computed["At_Risk_Reasons"] = "; ".join(reasons)
+        computed_rows.append(row_computed)
 
-        graded_rows.append(record)
-
-    return pd.DataFrame(graded_rows)
+    computed_df = pd.DataFrame(computed_rows, index=graded_df.index)
+    return pd.concat([graded_df, computed_df], axis=1)

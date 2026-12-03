@@ -1,293 +1,218 @@
 """Menu-driven CLI for the Automated Student Result Management & Performance Analytics System."""
 
 from pathlib import Path
-import sys
 
-from analytics import compute_class_analytics
+from analytics import analyze_class_performance
 from data_loader import load_student_file
-from generate_sample_data import main as generate_sample_datasets
-from grading_rules import SUBJECTS, grade_students
-from report_generator import build_student_report_text, generate_all_reports
-from validator import validate_dataset
+from generate_sample_data import main as generate_sample_dataset
+from grading_rules import SUBJECT_CREDITS, apply_grading
+from report_generator import generate_all_reports
+from validator import validate_student_data
 from visualizer import generate_all_charts
 
 
-DEFAULT_DATA_FILE = Path("data/sample_students.csv")
-OUTPUT_DIR = Path("output")
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_DATASET_PATH = BASE_DIR / "data" / "sample_students.csv"
+OUTPUT_DIR = BASE_DIR / "output"
 
 
-def run_pipeline(file_path, output_dir=OUTPUT_DIR):
-    """Run load, validation, grading, analytics, charts, and reports end-to-end."""
-    raw_df = load_student_file(file_path, subjects=SUBJECTS)
-    clean_df, log_entries, validation_summary = validate_dataset(
-        raw_df,
-        subjects=SUBJECTS,
-        log_path=Path(output_dir) / "validation_errors.csv",
-    )
-
-    if clean_df.empty:
-        raise ValueError(
-            "No valid student records remained after validation. "
-            f"Check {validation_summary['log_path']} for details."
-        )
-
-    graded_df = grade_students(clean_df, subjects=SUBJECTS)
-    analytics_results = compute_class_analytics(
-        graded_df,
-        subjects=SUBJECTS,
-        at_risk_path=Path(output_dir) / "at_risk_students.csv",
-    )
-    charts_info = generate_all_charts(analytics_results, output_dir=output_dir)
-    reports_info = generate_all_reports(
-        analytics_results,
-        validation_summary=validation_summary,
-        subjects=SUBJECTS,
-        output_dir=output_dir,
-    )
-
-    return {
-        "file_path": str(file_path),
-        "validation_summary": validation_summary,
-        "log_entries": log_entries,
-        "analytics": analytics_results,
-        "charts": charts_info,
-        "reports": reports_info,
-    }
-
-
-def load_and_process_only(file_path, output_dir=OUTPUT_DIR):
-    """Load, validate, grade, and compute analytics without generating charts/reports yet."""
-    raw_df = load_student_file(file_path, subjects=SUBJECTS)
-    clean_df, log_entries, validation_summary = validate_dataset(
-        raw_df,
-        subjects=SUBJECTS,
-        log_path=Path(output_dir) / "validation_errors.csv",
-    )
-
-    if clean_df.empty:
-        raise ValueError(
-            "No valid student records remained after validation. "
-            f"Check {validation_summary['log_path']} for details."
-        )
-
-    graded_df = grade_students(clean_df, subjects=SUBJECTS)
-    analytics_results = compute_class_analytics(
-        graded_df,
-        subjects=SUBJECTS,
-        at_risk_path=Path(output_dir) / "at_risk_students.csv",
-    )
-
-    return {
-        "file_path": str(file_path),
-        "validation_summary": validation_summary,
-        "log_entries": log_entries,
-        "analytics": analytics_results,
-        "charts": None,
-        "reports": None,
-    }
-
-
-def print_validation_summary(summary):
-    """Display row counts from validation."""
-    print("\n--- Validation Summary ---")
-    print(f"Total rows read   : {summary['total_rows']}")
-    print(f"Accepted rows     : {summary['accepted_rows']}")
-    print(f"Rejected rows     : {summary['rejected_rows']}")
-    print(f"Rows with warnings: {summary['warning_rows']}")
-    print(f"Validation log    : {summary['log_path']}")
-
-
-def display_class_analytics(analytics_results):
-    """Print subject statistics, grade distribution, and top 10 students."""
-    print("\n=== SUBJECT-WISE STATISTICS ===")
-    print(analytics_results["subject_stats"].to_string(index=False))
-
-    print(
-        f"\nOverall Pass: {analytics_results['overall_pass_count']} / "
-        f"{analytics_results['total_students']} "
-        f"({analytics_results['overall_pass_percentage']:.2f}%)"
-    )
-
-    print("\n=== OVERALL GRADE DISTRIBUTION ===")
-    dist_text = " | ".join(
-        f"{grade}: {count}"
-        for grade, count in analytics_results["overall_grade_distribution"].items()
-    )
-    print(dist_text)
-
-    print("\n=== TOP 10 PASSING STUDENTS (Ties Included) ===")
-    top_df = analytics_results["top_students"]
-    if top_df.empty:
-        print("No passing students found.")
-    else:
-        cols = ["Rank", "Roll_No", "Name", "SGPA", "Total_Marks", "Percentage", "CGPA"]
-        print(top_df[cols].to_string(index=False))
-
-
-def display_at_risk_students(analytics_results):
-    """Print all flagged at-risk students and their reasons."""
-    at_risk_df = analytics_results["at_risk_students"]
-    print(f"\n=== AT-RISK STUDENTS ({len(at_risk_df)} flagged) ===")
-    if at_risk_df.empty:
-        print("No students were flagged as at-risk.")
-        return
-
-    for _, row in at_risk_df.iterrows():
-        print(
-            f"- {row['Roll_No']} | {row['Name']} | Att: {row['Attendance']:g}% | "
-            f"SGPA: {row['SGPA']:.2f} | CGPA: {row['CGPA']:.2f} | Result: {row['Result']}"
-        )
-        print(f"  Reasons: {row['At_Risk_Reasons']}")
-
-
-def view_single_student_card(analytics_results):
-    """Prompt for a Roll_No and display that student's text report card."""
-    roll_no = input("Enter Roll No (e.g. PG24CS001): ").strip()
-    graded_df = analytics_results["graded_df"]
-    match = graded_df[graded_df["Roll_No"] == roll_no]
-
-    if match.empty:
-        print(f"No accepted student found with Roll No '{roll_no}'.")
-        return
-
-    card_text = build_student_report_text(match.iloc[0].to_dict(), SUBJECTS)
-    print("\n" + card_text)
-
-
-def prompt_file_path():
-    """Ask user for input CSV/XLSX path with a sensible default."""
-    raw = input(
-        f"Enter path to CSV/XLSX file [Press Enter for {DEFAULT_DATA_FILE}]: "
-    ).strip()
-    return Path(raw) if raw else DEFAULT_DATA_FILE
-
-
-def print_menu():
-    """Display the CLI main menu."""
+def print_menu() -> None:
+    """Display the main interactive CLI menu."""
     print("\n" + "=" * 64)
-    print("  AUTOMATED STUDENT RESULT & ANALYTICS SYSTEM (GROUP G11)")
+    print("  AUTOMATED STUDENT RESULT MANAGEMENT & ANALYTICS (GROUP G11)")
     print("=" * 64)
-    print("1. Generate sample dataset (CSV & Excel)")
-    print("2. Load, validate, grade & analyze a student file")
-    print("3. View class statistics, grade distribution & toppers")
-    print("4. View at-risk students and reasons")
-    print("5. View an individual student report card (by Roll No)")
-    print("6. Generate Matplotlib charts & save all report files")
-    print("7. Run complete pipeline automatically (default/custom file)")
+    print("1. Generate Synthetic Sample Dataset (data/sample_students.*)")
+    print("2. Load & Validate Student Marks File (CSV / XLSX)")
+    print("3. Compute Grades, SGPA/CGPA, Analytics & Export At-Risk CSV")
+    print("4. Generate Matplotlib Charts (Histogram & Subject Averages)")
+    print("5. Generate Report Cards, Combined CSV, Toppers & Summary")
+    print("6. Run Complete Pipeline (Steps 2 -> 5)")
+    print("7. View Top 10 / At-Risk Students / Student Report Card")
     print("0. Exit")
-    print("-" * 64)
+    print("=" * 64)
 
 
-def main():
-    """Run interactive menu loop (or auto-run when passed --auto)."""
-    if "--auto" in sys.argv:
-        try:
-            result = run_pipeline(DEFAULT_DATA_FILE, output_dir=OUTPUT_DIR)
-            print_validation_summary(result["validation_summary"])
-            display_class_analytics(result["analytics"])
-            print(f"\nAt-risk students flagged: {len(result['analytics']['at_risk_students'])}")
-            print(f"Histogram saved : {result['charts']['histogram']['path']}")
-            print(f"Bar chart saved : {result['charts']['subject_averages_path']}")
-            print(f"Report cards    : {result['reports']['report_cards_count']} files in {result['reports']['report_cards_dir']}")
-            print(f"Combined CSV    : {result['reports']['combined_results_path']}")
-            print(f"Toppers CSV     : {result['reports']['toppers_list_path']}")
-            print(f"Class summary   : {result['reports']['class_summary_path']}")
-        except Exception as exc:
-            print(f"Error running pipeline: {exc}")
-            sys.exit(1)
+def run_load_and_validate(state: dict, file_path: Path | None = None) -> bool:
+    """Load a CSV/Excel file and validate all student rows."""
+    if file_path is None:
+        prompt = f"Enter CSV/XLSX path [default: {DEFAULT_DATASET_PATH}]: "
+        user_input = input(prompt).strip()
+        target_path = Path(user_input) if user_input else DEFAULT_DATASET_PATH
+    else:
+        target_path = file_path
+
+    subject_names = list(SUBJECT_CREDITS.keys())
+    try:
+        raw_df = load_student_file(target_path, subject_names=subject_names)
+        validation_res = validate_student_data(
+            raw_df,
+            subject_names=subject_names,
+            error_log_path=OUTPUT_DIR / "validation_errors.csv",
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"\n[ERROR] {exc}")
+        return False
+
+    state["raw_df"] = raw_df
+    state["valid_df"] = validation_res["valid_df"]
+    state["validation_summary"] = validation_res["summary"]
+    state["graded_df"] = None
+    state["analytics_result"] = None
+
+    summary = validation_res["summary"]
+    print("\n--- Validation Complete ---")
+    print(f"Total rows read  : {summary['total_rows']}")
+    print(f"Accepted rows    : {summary['accepted_rows']}")
+    print(f"Rejected rows    : {summary['rejected_rows']}")
+    print(f"Warning rows     : {summary['warning_rows']}")
+    print(f"Absent ('AB')    : {summary['absent_marks']}")
+    print(f"Asterisk ('*')   : {summary['asterisk_marks']}")
+    print(f"Error log saved  : {validation_res['error_log_path']}")
+    return True
+
+
+def run_grading_and_analytics(state: dict) -> bool:
+    """Apply grading rules, compute class analytics, and export at-risk students."""
+    valid_df = state.get("valid_df")
+    if valid_df is None or valid_df.empty:
+        print("\n[INFO] Please load and validate a dataset first (Option 2).")
+        return False
+
+    subject_names = list(SUBJECT_CREDITS.keys())
+    graded_df = apply_grading(valid_df, subject_credits=SUBJECT_CREDITS)
+    analytics_res = analyze_class_performance(
+        graded_df,
+        subject_names=subject_names,
+        at_risk_path=OUTPUT_DIR / "at_risk_students.csv",
+    )
+
+    state["graded_df"] = graded_df
+    state["analytics_result"] = analytics_res
+
+    overall = analytics_res["overall_stats"]
+    print("\n--- Grading & Class Analytics Complete ---")
+    print(f"Students Processed : {overall['total_students']}")
+    print(f"Passed All Subjects: {overall['passed_students']}")
+    print(f"Failed / Absent    : {overall['failed_students']}")
+    print(f"Overall Pass %     : {overall['overall_pass_percentage']:.2f}%")
+    print(f"Mean SGPA / CGPA   : {overall['mean_sgpa']:.2f} / {overall['mean_cgpa']:.2f}")
+    print(f"At-Risk Flagged    : {overall['at_risk_students']}")
+    print(f"At-Risk CSV saved  : {analytics_res['at_risk_path']}")
+    return True
+
+
+def run_charts(state: dict) -> bool:
+    """Generate and save Matplotlib PNG charts."""
+    graded_df = state.get("graded_df")
+    analytics_res = state.get("analytics_result")
+    if graded_df is None or analytics_res is None:
+        print("\n[INFO] Please compute grades and analytics first (Option 3).")
+        return False
+
+    charts = generate_all_charts(
+        graded_df,
+        analytics_res["subject_stats_df"],
+        output_dir=OUTPUT_DIR,
+    )
+    print("\n--- Charts Saved ---")
+    print(f"Percentage Histogram : {charts['percentage_histogram']}")
+    print(f"Subject Averages     : {charts['subject_averages']}")
+    return True
+
+
+def run_reports(state: dict) -> bool:
+    """Generate individual student report cards and class summary files."""
+    graded_df = state.get("graded_df")
+    analytics_res = state.get("analytics_result")
+    if graded_df is None or analytics_res is None:
+        print("\n[INFO] Please compute grades and analytics first (Option 3).")
+        return False
+
+    reports = generate_all_reports(
+        graded_df,
+        analytics_res,
+        subject_credits=SUBJECT_CREDITS,
+        output_dir=OUTPUT_DIR,
+        validation_summary=state.get("validation_summary"),
+    )
+    print("\n--- Reports Saved ---")
+    print(f"Report Cards ({reports['report_card_count']}) : {reports['report_cards_dir']}")
+    print(f"Combined Results   : {reports['combined_results_path']}")
+    print(f"Toppers List       : {reports['toppers_path']}")
+    print(f"Class Summary      : {reports['class_summary_path']}")
+    return True
+
+
+def view_results_submenu(state: dict) -> None:
+    """Display top 10 students, at-risk students, or a specific student's report card."""
+    graded_df = state.get("graded_df")
+    analytics_res = state.get("analytics_result")
+    if graded_df is None or analytics_res is None:
+        print("\n[INFO] Please run grading and analytics first (Option 3 or 6).")
         return
 
-    state = None
+    print("\n1. View Top 10 Students")
+    print("2. View At-Risk Students")
+    print("3. View Individual Report Card by Roll No")
+    sub_choice = input("Choose view option: ").strip()
+
+    if sub_choice == "1":
+        toppers_df = analytics_res["toppers_df"]
+        print("\n--- Top 10 Students (Passed All Subjects) ---")
+        print(toppers_df.to_string(index=False) if not toppers_df.empty else "No passing students.")
+    elif sub_choice == "2":
+        at_risk_df = analytics_res["at_risk_df"]
+        print("\n--- At-Risk Students ---")
+        if at_risk_df.empty:
+            print("No at-risk students flagged.")
+        else:
+            print(at_risk_df[["Roll_No", "Name", "SGPA", "CGPA", "Attendance", "At_Risk_Reasons"]].to_string(index=False))
+    elif sub_choice == "3":
+        roll_no = input("Enter Roll No (e.g. PG24CS001): ").strip().upper()
+        card_path = OUTPUT_DIR / "report_cards" / f"{roll_no}.txt"
+        if card_path.exists():
+            print("\n" + card_path.read_text(encoding="utf-8"))
+        else:
+            print(f"[INFO] Report card not found at {card_path}. Run Option 5 or 6 first.")
+    else:
+        print("[ERROR] Invalid sub-menu option.")
+
+
+def main() -> None:
+    """Run the interactive menu loop."""
+    state = {
+        "raw_df": None,
+        "valid_df": None,
+        "validation_summary": None,
+        "graded_df": None,
+        "analytics_result": None,
+    }
 
     while True:
         print_menu()
-        try:
-            choice = input("Choose an option (0-7): ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nExiting program. Goodbye!")
-            break
+        choice = input("Enter your choice (0-7): ").strip()
 
         if choice == "1":
-            try:
-                generate_sample_datasets()
-            except Exception as exc:
-                print(f"Error generating sample data: {exc}")
-
+            generate_sample_dataset()
         elif choice == "2":
-            file_path = prompt_file_path()
-            try:
-                state = load_and_process_only(file_path, output_dir=OUTPUT_DIR)
-                print(f"\nSuccessfully processed: {state['file_path']}")
-                print_validation_summary(state["validation_summary"])
-            except (FileNotFoundError, ValueError) as exc:
-                print(f"Error: {exc}")
-            except Exception as exc:
-                print(f"Unexpected error: {exc}")
-
+            run_load_and_validate(state)
         elif choice == "3":
-            if state is None:
-                print("Please load and process a dataset first (Option 2 or 7).")
-            else:
-                display_class_analytics(state["analytics"])
-
+            run_grading_and_analytics(state)
         elif choice == "4":
-            if state is None:
-                print("Please load and process a dataset first (Option 2 or 7).")
-            else:
-                display_at_risk_students(state["analytics"])
-
+            run_charts(state)
         elif choice == "5":
-            if state is None:
-                print("Please load and process a dataset first (Option 2 or 7).")
-            else:
-                view_single_student_card(state["analytics"])
-
+            run_reports(state)
         elif choice == "6":
-            if state is None:
-                print("Please load and process a dataset first (Option 2 or 7).")
-            else:
-                try:
-                    charts = generate_all_charts(state["analytics"], output_dir=OUTPUT_DIR)
-                    reports = generate_all_reports(
-                        state["analytics"],
-                        validation_summary=state["validation_summary"],
-                        subjects=SUBJECTS,
-                        output_dir=OUTPUT_DIR,
-                    )
-                    state["charts"] = charts
-                    state["reports"] = reports
-                    print("\nCharts and reports generated successfully:")
-                    print(f"  Histogram      : {charts['histogram']['path']}")
-                    print(f"  Subject Avg    : {charts['subject_averages_path']}")
-                    print(f"  Report Cards   : {reports['report_cards_count']} files in {reports['report_cards_dir']}")
-                    print(f"  Combined CSV   : {reports['combined_results_path']}")
-                    print(f"  Toppers CSV    : {reports['toppers_list_path']}")
-                    print(f"  Class Summary  : {reports['class_summary_path']}")
-                except Exception as exc:
-                    print(f"Error generating outputs: {exc}")
-
+            if run_load_and_validate(state) and run_grading_and_analytics(state):
+                run_charts(state)
+                run_reports(state)
         elif choice == "7":
-            file_path = prompt_file_path()
-            try:
-                state = run_pipeline(file_path, output_dir=OUTPUT_DIR)
-                print(f"\nComplete pipeline finished for: {state['file_path']}")
-                print_validation_summary(state["validation_summary"])
-                print(f"Overall Pass %   : {state['analytics']['overall_pass_percentage']:.2f}%")
-                print(f"At-risk flagged  : {len(state['analytics']['at_risk_students'])}")
-                print(f"Charts saved     : {state['charts']['histogram']['path']}, {state['charts']['subject_averages_path']}")
-                print(f"Report cards     : {state['reports']['report_cards_count']} files")
-                print(f"Class summary    : {state['reports']['class_summary_path']}")
-            except (FileNotFoundError, ValueError) as exc:
-                print(f"Error: {exc}")
-            except Exception as exc:
-                print(f"Unexpected error: {exc}")
-
+            view_results_submenu(state)
         elif choice == "0":
-            print("Exiting program. Goodbye!")
+            print("Exiting Student Result Management System. Goodbye!")
             break
-
         else:
-            print("Invalid choice. Please enter a number between 0 and 7.")
+            print("[ERROR] Invalid choice. Please enter a number from 0 to 7.")
 
 
 if __name__ == "__main__":

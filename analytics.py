@@ -1,113 +1,144 @@
-"""Compute class-wide statistics, topper rankings, and at-risk student flags.
-
-Uses Pandas and NumPy for subject statistics, pass percentages, grade
-distributions, and competition ranking, and loops/conditions for at-risk checks.
-"""
+"""Compute class-wide statistics, grade distributions, toppers, and at-risk exports."""
 
 from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from grading_rules import SUBJECTS, get_at_risk_reasons
+from grading_rules import SUBJECT_CREDITS
 
 
 GRADE_ORDER = ["O", "A+", "A", "B+", "B", "P", "F"]
+DEFAULT_AT_RISK_PATH = Path(__file__).resolve().parent / "output" / "at_risk_students.csv"
 
 
-def compute_subject_statistics(graded_df, subjects=None):
-    """Calculate subject-wise average, median, highest, lowest, std, and pass %.
+def compute_subject_statistics(
+    graded_df: pd.DataFrame,
+    subject_names: list[str] | None = None,
+) -> pd.DataFrame:
+    """Compute subject-wise average, median, high, low, std dev, and pass percentage.
 
-    Absent ('AB') entries are stored as NaN in numeric mark columns, so they
-    are excluded from average, median, highest, lowest, and standard deviation.
-    However, absent students count as failed and ARE included in the total
-    student count when computing pass percentage.
-
-    Returns:
-        pd.DataFrame: One row per subject with statistics rounded to 2 decimals.
+    Absent ('AB') marks are excluded from numeric statistics (average, median,
+    highest, lowest, std dev), but absent students remain in the denominator
+    for subject pass percentage.
     """
-    active_subjects = subjects if subjects is not None else SUBJECTS
+    subjects = list(subject_names) if subject_names is not None else list(SUBJECT_CREDITS.keys())
     total_students = len(graded_df)
     rows = []
 
-    for subj, credit in active_subjects.items():
-        valid_scores = graded_df[subj].dropna().to_numpy(dtype=float)
-        absent_count = int(graded_df[f"{subj}_Absent"].sum())
-        appeared_count = int(len(valid_scores))
+    for subject in subjects:
+        # AB values are stored as NaN, while real 0 scores remain numeric 0.0
+        scores = graded_df[subject].dropna().to_numpy(dtype=float)
+        absent_count = int(graded_df[f"{subject}_Absent"].sum()) if total_students > 0 else 0
+        appeared_count = len(scores)
 
         if appeared_count > 0:
-            avg_val = round(float(np.mean(valid_scores)), 2)
-            med_val = round(float(np.median(valid_scores)), 2)
-            high_val = round(float(np.max(valid_scores)), 2)
-            low_val = round(float(np.min(valid_scores)), 2)
+            avg_val = round(float(np.mean(scores)), 2)
+            median_val = round(float(np.median(scores)), 2)
+            high_val = round(float(np.max(scores)), 2)
+            low_val = round(float(np.min(scores)), 2)
             std_val = (
-                round(float(np.std(valid_scores, ddof=1)), 2)
-                if appeared_count > 1
-                else 0.0
+                round(float(np.std(scores, ddof=1)), 2) if appeared_count > 1 else 0.0
             )
         else:
-            avg_val = med_val = high_val = low_val = std_val = 0.0
+            avg_val = 0.0
+            median_val = 0.0
+            high_val = 0.0
+            low_val = 0.0
+            std_val = 0.0
 
-        passed_count = int((graded_df[f"{subj}_Grade"] != "F").sum())
+        pass_count = int(graded_df[f"{subject}_Pass"].sum()) if total_students > 0 else 0
         pass_pct = (
-            round((passed_count / total_students) * 100.0, 2)
-            if total_students > 0
-            else 0.0
+            round((pass_count / total_students) * 100.0, 2) if total_students > 0 else 0.0
         )
 
-        rows.append({
-            "Subject": subj,
-            "Credits": credit,
-            "Appeared": appeared_count,
-            "Absent": absent_count,
-            "Average": avg_val,
-            "Median": med_val,
-            "Highest": high_val,
-            "Lowest": low_val,
-            "Std_Dev": std_val,
-            "Passed": passed_count,
-            "Total_Students": total_students,
-            "Pass_Percentage": pass_pct,
-        })
+        rows.append(
+            {
+                "Subject": subject,
+                "Appeared": appeared_count,
+                "Absent": absent_count,
+                "Average": avg_val,
+                "Median": median_val,
+                "Highest": high_val,
+                "Lowest": low_val,
+                "Std_Dev": std_val,
+                "Pass_Count": pass_count,
+                "Pass_Percentage": pass_pct,
+            }
+        )
 
     return pd.DataFrame(rows)
 
 
-def compute_grade_distribution(graded_df, subjects=None):
-    """Count grades (O through F) per subject and overall across the class.
+def compute_overall_statistics(graded_df: pd.DataFrame) -> dict:
+    """Compute class-level pass counts, pass percentage, SGPA/CGPA, and risk counts."""
+    total_students = len(graded_df)
+    if total_students == 0:
+        return {
+            "total_students": 0,
+            "passed_students": 0,
+            "failed_students": 0,
+            "overall_pass_percentage": 0.0,
+            "at_risk_students": 0,
+            "students_with_absence": 0,
+            "mean_sgpa": 0.0,
+            "mean_cgpa": 0.0,
+            "highest_sgpa": 0.0,
+            "lowest_sgpa": 0.0,
+        }
 
-    Returns:
-        tuple[dict, pd.DataFrame]:
-            - overall_counts: Total count of each grade across all subjects.
-            - per_subject_df: Table of grade counts for each subject.
-    """
-    active_subjects = subjects if subjects is not None else SUBJECTS
+    passed_students = int((graded_df["Overall_Result"] == "PASS").sum())
+    failed_students = total_students - passed_students
+    overall_pass_pct = round((passed_students / total_students) * 100.0, 2)
+
+    sgpa_values = graded_df["SGPA"].to_numpy(dtype=float)
+    cgpa_values = graded_df["CGPA"].to_numpy(dtype=float)
+
+    return {
+        "total_students": total_students,
+        "passed_students": passed_students,
+        "failed_students": failed_students,
+        "overall_pass_percentage": overall_pass_pct,
+        "at_risk_students": int(graded_df["Is_At_Risk"].sum()),
+        "students_with_absence": int(graded_df["Has_Absence"].sum()),
+        "mean_sgpa": round(float(np.mean(sgpa_values)), 2),
+        "mean_cgpa": round(float(np.mean(cgpa_values)), 2),
+        "highest_sgpa": round(float(np.max(sgpa_values)), 2),
+        "lowest_sgpa": round(float(np.min(sgpa_values)), 2),
+    }
+
+
+def compute_grade_distribution(
+    graded_df: pd.DataFrame,
+    subject_names: list[str] | None = None,
+) -> tuple[dict[str, int], pd.DataFrame]:
+    """Return overall grade counts and a per-subject grade breakdown DataFrame."""
+    subjects = list(subject_names) if subject_names is not None else list(SUBJECT_CREDITS.keys())
     overall_counts = {grade: 0 for grade in GRADE_ORDER}
-    per_subject_rows = []
+    subject_rows = []
 
-    for subj in active_subjects:
-        grade_series = graded_df[f"{subj}_Grade"]
-        counts = grade_series.value_counts().to_dict()
-        row = {"Subject": subj}
+    for subject in subjects:
+        grade_col = f"{subject}_Grade"
+        counts = graded_df[grade_col].value_counts().to_dict() if not graded_df.empty else {}
+        row = {"Subject": subject}
         for grade in GRADE_ORDER:
             count = int(counts.get(grade, 0))
             row[grade] = count
             overall_counts[grade] += count
-        per_subject_rows.append(row)
+        subject_rows.append(row)
 
-    return overall_counts, pd.DataFrame(per_subject_rows)
+    return overall_counts, pd.DataFrame(subject_rows)
 
 
-def get_top_students(graded_df, top_n=10):
-    """Return top N passing students ranked by SGPA then Total_Marks.
+def get_top_students(graded_df: pd.DataFrame, top_n: int = 10) -> pd.DataFrame:
+    """Return top N students who passed all subjects, ranked by SGPA then Total_Marks.
 
-    Uses standard competition ranking (e.g. 1, 1, 3, ...) so tied students
-    receive the same rank, and all students tied at ``top_n`` (rank 10)
+    Equal scores get the same competition rank, and all students tied at rank N
     are included.
     """
     if graded_df.empty:
         return pd.DataFrame()
 
-    passed_df = graded_df[graded_df["Passed_All_Subjects"] == True].copy()
+    passed_df = graded_df[graded_df["Overall_Result"] == "PASS"].copy()
     if passed_df.empty:
         return pd.DataFrame()
 
@@ -117,112 +148,88 @@ def get_top_students(graded_df, top_n=10):
     ).reset_index(drop=True)
 
     ranks = []
+    prev_key = None
     current_rank = 0
-    previous_key = None
-
     for idx, row in sorted_df.iterrows():
-        rank_key = (float(row["SGPA"]), float(row["Total_Marks"]))
-        if rank_key != previous_key:
+        key = (float(row["SGPA"]), float(row["Total_Marks"]))
+        if key != prev_key:
             current_rank = idx + 1
-            previous_key = rank_key
+            prev_key = key
         ranks.append(current_rank)
 
-    sorted_df.insert(0, "Rank", ranks)
-    toppers_df = sorted_df[sorted_df["Rank"] <= top_n].copy()
-    return toppers_df
+    sorted_df["Rank"] = ranks
+    top_df = sorted_df[sorted_df["Rank"] <= top_n].copy()
 
-
-def flag_at_risk_students(graded_df, subjects=None, output_path="output/at_risk_students.csv"):
-    """Identify at-risk students using loops/conditions and save to CSV.
-
-    Returns:
-        tuple[pd.DataFrame, pd.DataFrame]:
-            - enriched_df: ``graded_df`` with ``At_Risk`` and ``At_Risk_Reasons`` columns.
-            - at_risk_df: Subset of flagged students saved to ``output/at_risk_students.csv``.
-    """
-    active_subjects = subjects if subjects is not None else SUBJECTS
-    enriched_df = graded_df.copy()
-
-    at_risk_flags = []
-    at_risk_reason_strings = []
-    at_risk_records = []
-
-    for _, row in enriched_df.iterrows():
-        reasons = get_at_risk_reasons(row.to_dict(), active_subjects)
-        is_at_risk = len(reasons) > 0
-        reason_text = "; ".join(reasons)
-
-        at_risk_flags.append(is_at_risk)
-        at_risk_reason_strings.append(reason_text)
-
-        if is_at_risk:
-            at_risk_records.append({
-                "Roll_No": row["Roll_No"],
-                "Name": row["Name"],
-                "Attendance": row["Attendance"],
-                "SGPA": row["SGPA"],
-                "CGPA": row["CGPA"],
-                "Result": row["Result"],
-                "Reason_Count": len(reasons),
-                "At_Risk_Reasons": reason_text,
-            })
-
-    enriched_df["At_Risk"] = at_risk_flags
-    enriched_df["At_Risk_Reasons"] = at_risk_reason_strings
-
-    at_risk_columns = [
+    display_cols = [
+        "Rank",
         "Roll_No",
         "Name",
-        "Attendance",
         "SGPA",
         "CGPA",
-        "Result",
-        "Reason_Count",
+        "Total_Marks",
+        "Percentage",
+        "Attendance",
+    ]
+    return top_df[display_cols].reset_index(drop=True)
+
+
+def get_at_risk_students(graded_df: pd.DataFrame) -> pd.DataFrame:
+    """Return a DataFrame of all flagged at-risk students and their reasons."""
+    columns = [
+        "Roll_No",
+        "Name",
+        "Email",
+        "Mobile",
+        "Attendance",
+        "Total_Marks",
+        "Percentage",
+        "SGPA",
+        "CGPA",
+        "Overall_Result",
         "At_Risk_Reasons",
     ]
-    at_risk_df = pd.DataFrame(at_risk_records, columns=at_risk_columns)
+    if graded_df.empty:
+        return pd.DataFrame(columns=columns)
 
-    csv_path = Path(output_path)
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
-    at_risk_df.to_csv(csv_path, index=False, encoding="utf-8")
+    flagged = graded_df[graded_df["Is_At_Risk"] == True].copy()  # noqa: E712
+    if flagged.empty:
+        return pd.DataFrame(columns=columns)
 
-    return enriched_df, at_risk_df
+    return flagged[columns].sort_values(by="Roll_No").reset_index(drop=True)
 
 
-def compute_class_analytics(graded_df, subjects=None, at_risk_path="output/at_risk_students.csv"):
-    """Run all class analytics and at-risk flagging in one call.
+def save_at_risk_students(
+    graded_df: pd.DataFrame,
+    output_path: str | Path = DEFAULT_AT_RISK_PATH,
+) -> Path:
+    """Save flagged at-risk students and all their reasons to CSV."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    at_risk_df = get_at_risk_students(graded_df)
+    at_risk_df.to_csv(path, index=False)
+    return path
 
-    Returns:
-        dict: Contains ``graded_df`` (with at-risk columns), ``subject_stats``,
-            ``overall_pass_count``, ``total_students``, ``overall_pass_percentage``,
-            ``overall_grade_distribution``, ``subject_grade_distribution``,
-            ``top_students``, and ``at_risk_students``.
-    """
-    active_subjects = subjects if subjects is not None else SUBJECTS
-    enriched_df, at_risk_df = flag_at_risk_students(
-        graded_df, active_subjects, output_path=at_risk_path
-    )
 
-    total_students = len(enriched_df)
-    overall_pass_count = int((enriched_df["Passed_All_Subjects"] == True).sum()) if total_students > 0 else 0
-    overall_pass_pct = (
-        round((overall_pass_count / total_students) * 100.0, 2)
-        if total_students > 0
-        else 0.0
-    )
-
-    subject_stats = compute_subject_statistics(enriched_df, active_subjects)
-    overall_grades, subject_grades = compute_grade_distribution(enriched_df, active_subjects)
-    top_students = get_top_students(enriched_df, top_n=10)
+def analyze_class_performance(
+    graded_df: pd.DataFrame,
+    subject_names: list[str] | None = None,
+    at_risk_path: str | Path = DEFAULT_AT_RISK_PATH,
+) -> dict:
+    """Run all class analytics and save output/at_risk_students.csv."""
+    subjects = list(subject_names) if subject_names is not None else list(SUBJECT_CREDITS.keys())
+    subject_stats_df = compute_subject_statistics(graded_df, subjects)
+    overall_stats = compute_overall_statistics(graded_df)
+    grade_distribution, subject_grade_df = compute_grade_distribution(graded_df, subjects)
+    toppers_df = get_top_students(graded_df, top_n=10)
+    at_risk_df = get_at_risk_students(graded_df)
+    saved_at_risk_path = save_at_risk_students(graded_df, at_risk_path)
 
     return {
-        "graded_df": enriched_df,
-        "subject_stats": subject_stats,
-        "total_students": total_students,
-        "overall_pass_count": overall_pass_count,
-        "overall_pass_percentage": overall_pass_pct,
-        "overall_grade_distribution": overall_grades,
-        "subject_grade_distribution": subject_grades,
-        "top_students": top_students,
-        "at_risk_students": at_risk_df,
+        "subject_stats_df": subject_stats_df,
+        "overall_stats": overall_stats,
+        "grade_distribution": grade_distribution,
+        "subject_grade_df": subject_grade_df,
+        "toppers_df": toppers_df,
+        "at_risk_df": at_risk_df,
+        "at_risk_path": saved_at_risk_path,
     }
